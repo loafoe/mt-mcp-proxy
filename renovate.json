@@ -4,6 +4,7 @@
     "config:recommended"
   ],
   "dependencyDashboard": true,
+  "minimumReleaseAge": "2 days",
   "prConcurrentLimit": 3,
   "prHourlyLimit": 2,
   "automerge": false,
