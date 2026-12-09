@@ -79,6 +79,13 @@ type AuthConfig struct {
 type BackendConfig struct {
 	Name string `yaml:"name"`
 	URL  string `yaml:"url"`
+	// Description is a fallback for tenants that don't set their own (see
+	// TenantConfig.Description) — set it here when every tenant on this
+	// backend shares the same data-scope hint.
+	Description string `yaml:"description"`
+	// ServesClusters is a fallback for TenantConfig.ServesClusters, same
+	// inheritance rule as Description.
+	ServesClusters []string `yaml:"serves_clusters"`
 	// Headers are static headers injected toward this backend on every request.
 	Headers map[string]string `yaml:"headers"`
 	// Credential is a bearer token sent to the backend so the unmodified MCP
@@ -132,6 +139,21 @@ type TenantConfig struct {
 	// which lets one backend serve distinct tenants via headers (e.g.
 	// X-Grafana-Org-Id, or X-MCP-Toolsets for github-mcp-server).
 	Headers map[string]string `yaml:"headers"`
+	// Description is a free-text hint, surfaced to the calling LLM via
+	// list_instances and the tenant argument's schema, about what this
+	// tenant's backend actually covers. A tenant id names one thing (e.g. a
+	// cluster) but its backend may be a shared sink for several — a Grafana
+	// instance named after one cluster that also holds OTLP-shipped
+	// telemetry for others is the motivating case. Falls back to the
+	// backend-level Description when unset.
+	Description string `yaml:"description"`
+	// ServesClusters is an optional machine-listable companion to
+	// Description: the set of clusters/systems whose data is actually
+	// reachable through this tenant, beyond (or instead of) its own id. Not
+	// every backend has a meaningful notion of "clusters" (e.g. github-mcp-
+	// server), so this is optional and omitted when it doesn't apply. Falls
+	// back to the backend-level ServesClusters when unset.
+	ServesClusters []string `yaml:"serves_clusters"`
 }
 
 // Load reads and validates the config file at path.
@@ -241,6 +263,15 @@ func (c *Config) applyDefaults() {
 		}
 		if b.ProtocolVersion == "" {
 			b.ProtocolVersion = ProtocolVersionStateful
+		}
+		for ti := range b.Tenants {
+			t := &b.Tenants[ti]
+			if t.Description == "" {
+				t.Description = b.Description
+			}
+			if len(t.ServesClusters) == 0 {
+				t.ServesClusters = b.ServesClusters
+			}
 		}
 	}
 	if c.Observability.MetricsListen == "" {

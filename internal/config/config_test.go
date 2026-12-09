@@ -49,6 +49,48 @@ func TestLoadDefaultsAndValid(t *testing.T) {
 	}
 }
 
+const descriptionFallback = `
+auth:
+  mode: insecure
+backends:
+  - name: a
+    url: http://a:8000/mcp
+    description: backend-level default description
+    serves_clusters: [backend-default-cluster]
+    tenants:
+      - id: team-a
+        groups: [team-a]
+      - id: team-b
+        groups: [team-b]
+        description: tenant-level override
+        serves_clusters: [tenant-override-cluster]
+`
+
+// A tenant without its own Description/ServesClusters inherits the backend's;
+// a tenant that sets its own keeps it. Mirrors the existing Credential
+// fallback pattern.
+func TestDescriptionAndServesClustersFallback(t *testing.T) {
+	c, err := Load(writeTemp(t, descriptionFallback))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	tenants := c.Backends[0].Tenants
+	a := tenants[0]
+	if a.Description != "backend-level default description" {
+		t.Errorf("team-a should inherit backend description, got %q", a.Description)
+	}
+	if len(a.ServesClusters) != 1 || a.ServesClusters[0] != "backend-default-cluster" {
+		t.Errorf("team-a should inherit backend serves_clusters, got %v", a.ServesClusters)
+	}
+	b := tenants[1]
+	if b.Description != "tenant-level override" {
+		t.Errorf("team-b should keep its own description, got %q", b.Description)
+	}
+	if len(b.ServesClusters) != 1 || b.ServesClusters[0] != "tenant-override-cluster" {
+		t.Errorf("team-b should keep its own serves_clusters, got %v", b.ServesClusters)
+	}
+}
+
 func TestObservabilityMetricsListenDisable(t *testing.T) {
 	// An explicit empty metrics_listen must survive defaulting so the listener
 	// can be disabled. Use the YAML tilde to set an explicit empty string.

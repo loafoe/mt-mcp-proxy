@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/loafoe/mt-mcp-proxy/internal/config"
 )
 
 // initialize is answered locally, mints a proxySID, requires no JWT, and never
@@ -212,5 +214,96 @@ func TestListInstancesReflectsCaller(t *testing.T) {
 	}
 	if strings.Contains(text, "team-c") {
 		t.Errorf("must not list unauthorized team-c, got %q", text)
+	}
+}
+
+// list_instances surfaces a tenant's Description and ServesClusters — the
+// discoverability hint that a tenant's backend may cover data beyond its own
+// id (e.g. a shared observability sink named after one cluster that also
+// holds telemetry for others).
+func TestListInstancesIncludesDescriptionAndServesClusters(t *testing.T) {
+	ab := newFakeBackend(t, "grafana-shared")
+	cfgs := []config.BackendConfig{
+		{Name: "grafana-shared", URL: ab.url(), Credential: "sa", Tenants: []config.TenantConfig{
+			{
+				ID:             "dip-ops-tools-euw1",
+				Groups:         []string{"observability"},
+				Description:    "Shared Grafana/Loki/Mimir for dip-ops-tools-euw1. Also receives OTLP logs/metrics from other clusters shipping here centrally.",
+				ServesClusters: []string{"dip-ops-tools-euw1", "dip-ce-k3s-eu"},
+			},
+		}},
+	}
+	h := harness(t, cfgs)
+	sid := initSession(h)
+
+	w := rpc(h, "tools/call", map[string]any{"name": listInstancesTool}, token(t, "observability"), sid)
+	result := decodeResult(t, w)["result"].(map[string]any)
+	text := result["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(text, "Shared Grafana/Loki/Mimir") {
+		t.Errorf("should include the tenant description, got %q", text)
+	}
+	if !strings.Contains(text, "serves_clusters: dip-ops-tools-euw1, dip-ce-k3s-eu") {
+		t.Errorf("should include serves_clusters, got %q", text)
+	}
+}
+
+// When a multi-tenant caller's tenants carry a Description, the injected
+// tenant argument renders as "oneOf" with a per-tenant description instead of
+// a bare "enum", so the hint is visible from tools/list alone, without first
+// calling list_instances.
+func TestToolsListMultiTenantDescriptionsRenderOneOf(t *testing.T) {
+	ab := newFakeBackend(t, "grafana-ab")
+	cfgs := []config.BackendConfig{
+		{Name: "grafana-ab", URL: ab.url(), Credential: "sa", Tenants: []config.TenantConfig{
+			{
+				ID:             "dip-ops-tools-euw1",
+				Groups:         []string{"team-a"},
+				Description:    "Shared observability sink; also covers dip-ce-k3s-eu.",
+				ServesClusters: []string{"dip-ops-tools-euw1", "dip-ce-k3s-eu"},
+			},
+			{ID: "ri-obs-use1-ct", Groups: []string{"team-a"}, Description: "Metrics-only mirror for dip-ce-k3s-eu."},
+		}},
+	}
+	h := harness(t, cfgs)
+	sid := initSession(h)
+
+	w := rpc(h, "tools/list", nil, token(t, "team-a"), sid)
+	qp := findTool(t, w, "query_prometheus")
+	schema := qp["inputSchema"].(map[string]any)
+	props := schema["properties"].(map[string]any)
+	tenantProp, ok := props[tenantArg].(map[string]any)
+	if !ok {
+		t.Fatal("multi-tenant caller must get a tenant arg")
+	}
+	if _, ok := tenantProp["enum"]; ok {
+		t.Error("tenant arg should render oneOf, not a bare enum, when descriptions are set")
+	}
+	oneOf, ok := tenantProp["oneOf"].([]any)
+	if !ok || len(oneOf) != 2 {
+		t.Fatalf("expected a 2-entry oneOf, got %v", tenantProp["oneOf"])
+	}
+	var sawServesClusters bool
+	for _, raw := range oneOf {
+		entry := raw.(map[string]any)
+		if entry["const"] == "dip-ops-tools-euw1" {
+			desc, _ := entry["description"].(string)
+			if !strings.Contains(desc, "Shared observability sink") {
+				t.Errorf("oneOf entry missing description text, got %q", desc)
+			}
+			if strings.Contains(desc, "serves_clusters: dip-ops-tools-euw1, dip-ce-k3s-eu") {
+				sawServesClusters = true
+			}
+		}
+	}
+	if !sawServesClusters {
+		t.Error("oneOf entry should mention serves_clusters")
+	}
+	// The property must still carry its own type/description — oneOf
+	// documents allowed values, it doesn't replace the base annotation.
+	if tenantProp["type"] != "string" {
+		t.Errorf("tenant arg must still be type string, got %v", tenantProp["type"])
+	}
+	if desc, _ := tenantProp["description"].(string); !strings.Contains(desc, "Required") {
+		t.Errorf("tenant arg should keep its required/optional description, got %q", desc)
 	}
 }

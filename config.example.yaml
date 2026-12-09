@@ -85,6 +85,34 @@ backends:
 #         groups: [team-b]
 #         headers: { X-Grafana-Org-Id: "2" }
 
+# --- description / serves_clusters: discoverability for shared backends ---
+# A tenant id names one thing, but its backend may actually be a shared sink
+# for several — the motivating case is a Grafana/Loki/Mimir instance named
+# after one cluster that also holds OTLP-shipped telemetry for others, with
+# nothing in the tenant id itself to say so. `description` (free text) and
+# `serves_clusters` (machine-listable) close that gap: both are surfaced in
+# `list_instances`, and `description`/`serves_clusters` together also render
+# into the `tenant` tool argument's schema itself (as `oneOf` entries instead
+# of a bare `enum`) so an agent sees the hint from tools/list alone. Both are
+# entirely optional — set at tenant level, or at backend level as a shared
+# default for every tenant on that backend (same fallback rule as
+# `credential`). `serves_clusters` in particular won't make sense for every
+# backend (e.g. github-mcp-server has no notion of "clusters") — omit it
+# where it doesn't apply; `description` alone still helps.
+# backends:
+#   - name: grafana-dip-ops-tools-euw1
+#     url: http://mcp-grafana:8000/mcp
+#     credential: "${GRAFANA_SA_TOKEN}"
+#     tenants:
+#       - id: dip-ops-tools-euw1
+#         groups: [observability]
+#         description: >
+#           Shared Grafana/Loki/Mimir for the dip-ops-tools-euw1 cluster. Also
+#           receives OTLP logs AND metrics shipped centrally from
+#           dip-ce-k3s-eu. Scope queries with the k8s_cluster_name label to
+#           target a specific cluster's data.
+#         serves_clusters: [dip-ops-tools-euw1, dip-ce-k3s-eu]
+
 # --- Alternative: a backend speaking the 2026-07-28 stateless revision ---
 # protocol_version defaults to "2025-03-26" (initialize handshake +
 # Mcp-Session-Id). Set it to "2026-07-28" for a backend that is stateless: the

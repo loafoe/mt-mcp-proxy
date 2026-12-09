@@ -5,8 +5,10 @@ package proxy
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/loafoe/mt-mcp-proxy/internal/config"
+	"github.com/loafoe/mt-mcp-proxy/internal/registry"
 )
 
 // Per-request "_meta" field names for the >= 2026-07-28 protocol revision
@@ -33,18 +35,65 @@ func cloneTool(t rawTool) rawTool {
 	return out
 }
 
-// tenantSchema builds the JSON schema for the synthetic tenant argument. When
-// ids is non-empty it is rendered as an enum; required is advisory metadata for
-// the description.
-func tenantSchema(ids []string, required bool) json.RawMessage {
+// tenantSchema builds the JSON schema for the synthetic tenant argument.
+// required is advisory metadata for the description.
+//
+// A tenant id names one thing (e.g. a cluster), but its backend may actually
+// be a shared sink for several — a Grafana instance named after one cluster
+// that also holds OTLP-shipped telemetry for others is the motivating case.
+// When any tenant carries a Description, the plain "enum" of ids is rendered
+// as "oneOf": [{"const": id, "description": ...}, ...] instead, so an agent
+// sees each tenant's data-scope hint directly in the tool schema — without
+// first having to call list_instances. Falls back to a bare enum when no
+// tenant has a description, to keep existing simple configs' schema
+// unchanged.
+func tenantSchema(tenants []*registry.Tenant, required bool) json.RawMessage {
 	desc := "Optional. Target instance (tenant). Call list_instances to discover valid values."
 	if required {
 		desc = "Required. Target instance (tenant) for this call."
 	}
 	m := map[string]any{"type": "string", "description": desc}
-	if len(ids) > 0 {
-		m["enum"] = ids
+	if len(tenants) == 0 {
+		return compactJSON(m)
 	}
+
+	hasDescription := false
+	for _, t := range tenants {
+		if t.Description != "" {
+			hasDescription = true
+			break
+		}
+	}
+	if !hasDescription {
+		ids := make([]string, len(tenants))
+		for i, t := range tenants {
+			ids[i] = t.ID
+		}
+		m["enum"] = ids
+		return compactJSON(m)
+	}
+
+	oneOf := make([]map[string]any, len(tenants))
+	for i, t := range tenants {
+		entry := map[string]any{"const": t.ID}
+		var d strings.Builder
+		d.WriteString(t.ID)
+		if t.Description != "" {
+			d.WriteString(": ")
+			d.WriteString(t.Description)
+		}
+		if len(t.ServesClusters) > 0 {
+			d.WriteString(" (serves_clusters: ")
+			d.WriteString(strings.Join(t.ServesClusters, ", "))
+			d.WriteString(")")
+		}
+		entry["description"] = d.String()
+		oneOf[i] = entry
+	}
+	// "description" stays as top-level annotation metadata (what the argument
+	// is, required or not); "oneOf" is the sibling validation keyword that
+	// additionally documents each allowed value. Both coexist on one schema.
+	m["oneOf"] = oneOf
 	return compactJSON(m)
 }
 
@@ -88,7 +137,7 @@ func injectTenantArg(t rawTool, schema json.RawMessage, required bool) {
 func listInstancesToolDef() rawTool {
 	return rawTool{
 		"name":        json.RawMessage(`"` + listInstancesTool + `"`),
-		"description": json.RawMessage(`"Lists the instances (tenants) you are authorized to access. Use the returned ids as the 'tenant' argument."`),
+		"description": json.RawMessage(`"Lists the instances (tenants) you are authorized to access, with the data each one's backend actually covers (a tenant's backend may serve data for other systems/clusters beyond its own name/id — read each entry's description and serves_clusters). Use the returned ids as the 'tenant' argument."`),
 		"inputSchema": json.RawMessage(`{"type":"object","properties":{}}`),
 	}
 }

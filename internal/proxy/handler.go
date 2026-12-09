@@ -263,7 +263,7 @@ func (h *Handler) handleToolsList(w http.ResponseWriter, r *http.Request, req *j
 	// wins when two tenants describe the same tool differently.
 	var order []string
 	defs := map[string]rawTool{}
-	having := map[string][]string{}
+	having := map[string][]*registry.Tenant{}
 	for _, v := range views {
 		for _, t := range v.tools {
 			name := toolName(t)
@@ -271,7 +271,7 @@ func (h *Handler) handleToolsList(w http.ResponseWriter, r *http.Request, req *j
 				order = append(order, name)
 				defs[name] = t
 			}
-			having[name] = append(having[name], v.tenant.ID)
+			having[name] = append(having[name], v.tenant)
 		}
 	}
 
@@ -283,8 +283,8 @@ func (h *Handler) handleToolsList(w http.ResponseWriter, r *http.Request, req *j
 		case discovery:
 			injectTenantArg(t, tenantSchema(nil, false), false)
 		case len(authorized) >= 2:
-			ids := having[name]
-			injectTenantArg(t, tenantSchema(ids, len(ids) >= 2), len(ids) >= 2)
+			ts := having[name]
+			injectTenantArg(t, tenantSchema(ts, len(ts) >= 2), len(ts) >= 2)
 		}
 		out = append(out, t)
 	}
@@ -619,6 +619,17 @@ func (h *Handler) writeInstances(w http.ResponseWriter, id json.RawMessage, tena
 		sb.WriteString("You are authorized to access the following instances (tenants):\n")
 		for _, t := range tenants {
 			fmt.Fprintf(&sb, "- %s (authorized via groups: %s)\n", t.ID, strings.Join(t.Groups, ", "))
+			// A tenant id names one thing, but its backend may actually be a
+			// shared sink for several (e.g. a Grafana instance named after
+			// one cluster that also holds OTLP-shipped telemetry for
+			// others) — surface that distinction explicitly rather than
+			// leaving the agent to infer scope from the id alone.
+			if t.Description != "" {
+				fmt.Fprintf(&sb, "  %s\n", t.Description)
+			}
+			if len(t.ServesClusters) > 0 {
+				fmt.Fprintf(&sb, "  serves_clusters: %s\n", strings.Join(t.ServesClusters, ", "))
+			}
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")

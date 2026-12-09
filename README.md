@@ -45,6 +45,34 @@ A tenant lists the JWT groups allowed to select it; multiple tenants may point a
 the same backend (e.g. one `github-mcp-server`, several teams each with their own
 PAT).
 
+### Discoverability: a tenant id names one thing, its backend may serve several
+
+A tenant's id is often a cluster or system name, but the backend behind it can be
+a **shared sink** that actually covers more than that — e.g. a Grafana/Loki/Mimir
+instance named after `cluster-a` that also holds OTLP-shipped telemetry for
+`cluster-b` and `cluster-c`. Nothing about the id `cluster-a` tells an agent that.
+Two optional per-tenant (or backend-level default) fields close that gap:
+
+- **`description`** — free text, surfaced in `list_instances` and (for
+  multi-tenant callers) in the `tenant` tool argument's schema itself.
+- **`serves_clusters`** — a machine-listable companion list of what the tenant's
+  backend actually covers. Optional: it won't make sense for every backend (e.g.
+  `github-mcp-server` has no notion of "clusters") — set it only where it applies.
+
+```yaml
+tenants:
+  - id: dip-ops-tools-euw1
+    groups: [observability]
+    description: >
+      Shared Grafana/Loki/Mimir for dip-ops-tools-euw1. Also receives OTLP
+      logs and metrics shipped centrally from dip-ce-k3s-eu.
+    serves_clusters: [dip-ops-tools-euw1, dip-ce-k3s-eu]
+```
+
+Both fall back to a backend-level default (same inheritance rule as
+`credential`) when a tenant doesn't set its own — useful when every tenant on a
+backend shares the same data-scope hint.
+
 ## How routing works
 
 - On a tool call, the proxy verifies the JWT and computes the caller's
@@ -138,6 +166,10 @@ identically — same backend, credential and headers — share one fetch):
 - `tools/list` returns the union of the caller's tenants' tools. For a caller
   with several tenants, each tool's `tenant` selector lists only the tenants
   that have it: required when more than one does, optional when only one does.
+  When any of those tenants has a `description` (see
+  [Discoverability](#discoverability-a-tenant-id-names-one-thing-its-backend-may-serve-several)
+  above), the selector renders as a `oneOf` of `{const, description}` instead
+  of a bare `enum`, so the hint is visible from the schema itself.
 - `tools/call` without `tenant` routes to the only authorized tenant that has
   the tool; naming a tenant that lacks it returns an error that says where the
   tool is available, without calling the backend.

@@ -53,6 +53,13 @@ type Tenant struct {
 	// this tenant (the per-tenant downstream identity, e.g. a team's GitHub PAT).
 	Credential string
 	Backend    *Backend
+	// Description is a free-text hint about what this tenant's backend
+	// actually covers data-wise, surfaced via list_instances and the tenant
+	// argument's schema. See config.TenantConfig.Description.
+	Description string
+	// ServesClusters is the optional machine-listable companion to
+	// Description. See config.TenantConfig.ServesClusters.
+	ServesClusters []string
 }
 
 // EffectiveCredential returns the credential used for calls to this tenant: the
@@ -113,11 +120,13 @@ func New(backends []config.BackendConfig) (*Registry, error) {
 				return nil, fmt.Errorf("duplicate tenant id %q", tc.ID)
 			}
 			t := &Tenant{
-				ID:         tc.ID,
-				Groups:     tc.Groups,
-				Headers:    tc.Headers,
-				Credential: tc.Credential,
-				Backend:    b,
+				ID:             tc.ID,
+				Groups:         tc.Groups,
+				Headers:        tc.Headers,
+				Credential:     tc.Credential,
+				Backend:        b,
+				Description:    tc.Description,
+				ServesClusters: tc.ServesClusters,
 			}
 			r.byTenant[tc.ID] = t
 		}
